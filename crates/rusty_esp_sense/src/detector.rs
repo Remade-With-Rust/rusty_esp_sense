@@ -20,8 +20,8 @@ pub(crate) struct Detector {
     config: Config,
     ring: [[u16; MAX_SUBCARRIERS]; WINDOW],
     /// Per subcarrier, over the ring: the values' sum and their squares'.
-    sum: [u32; MAX_SUBCARRIERS],
-    squares: [u64; MAX_SUBCARRIERS],
+    sum: [f64; MAX_SUBCARRIERS],
+    squares: [f64; MAX_SUBCARRIERS],
     count: u8,
     filled: usize,
     next: usize,
@@ -36,8 +36,8 @@ impl Detector {
         Detector {
             config,
             ring: [[0; MAX_SUBCARRIERS]; WINDOW],
-            sum: [0; MAX_SUBCARRIERS],
-            squares: [0; MAX_SUBCARRIERS],
+            sum: [0.0; MAX_SUBCARRIERS],
+            squares: [0.0; MAX_SUBCARRIERS],
             count: 0,
             filled: 0,
             next: 0,
@@ -77,7 +77,7 @@ impl Detector {
         // by the time the window is warm (normalised features are zero past
         // their count), and a zero lane adds nothing to the wander.
         let lanes = n.next_multiple_of(LANES);
-        slide(
+        let total = slide(
             &mut self.ring[self.next],
             &f.amplitude,
             &mut self.sum,
@@ -91,8 +91,7 @@ impl Detector {
         if self.filled < WINDOW {
             return false;
         }
-        let total = wander_total(&self.sum, &self.squares, lanes)
-            .unwrap_or_else(|| wander_total_exact(&self.sum, &self.squares, n));
+        let total = total.unwrap_or_else(|| wander_total_exact(&self.sum, &self.squares, n));
         self.wander = (total / n as u32).min(u32::from(u16::MAX)) as u16;
         if self.wander >= self.config.on_permille {
             self.present = true;
@@ -104,25 +103,6 @@ impl Detector {
             self.present = false;
         }
         self.present
-    }
-}
-
-/// One row of the ring replaced, the sums carried: what leaves is taken off,
-/// what arrives is added.
-#[inline(never)]
-fn slide(
-    row: &mut [u16; MAX_SUBCARRIERS],
-    new: &[u16; MAX_SUBCARRIERS],
-    sum: &mut [u32; MAX_SUBCARRIERS],
-    squares: &mut [u64; MAX_SUBCARRIERS],
-    lanes: usize,
-) {
-    let sums = sum.iter_mut().zip(squares);
-    for ((old, &new), (s, q)) in row.iter_mut().zip(new).zip(sums).take(lanes) {
-        let (o, x) = (u32::from(*old), u32::from(new));
-        *s = *s - o + x;
-        *q = *q - u64::from(o * o) + u64::from(x * x);
-        *old = new;
     }
 }
 
@@ -161,20 +141,36 @@ fn permille(sum: f64, squares: f64) -> (f64, f64) {
     (if mean > 0.0 { part } else { 0.0 }, deviation)
 }
 
-/// Every subcarrier's permille, summed, or `None` when one deviates further
-/// than the float form is proven for (no gain-normalised capture has).
+/// One row of the ring replaced, the sums carried -- what leaves is taken
+/// off, what arrives is added -- and every subcarrier's permille, summed,
+/// from the sums while they are in hand. `None` when one deviates further than
+/// the float form is proven for (no gain-normalised capture has).
+///
+/// The sums are f64 because that is how they are read: every value they can
+/// hold is an integer below 2^38, and both changes to them are below 2^33.
 #[inline(never)]
-fn wander_total(
-    sum: &[u32; MAX_SUBCARRIERS],
-    squares: &[u64; MAX_SUBCARRIERS],
+fn slide(
+    row: &mut [u16; MAX_SUBCARRIERS],
+    new: &[u16; MAX_SUBCARRIERS],
+    sum: &mut [f64; MAX_SUBCARRIERS],
+    squares: &mut [f64; MAX_SUBCARRIERS],
     lanes: usize,
 ) -> Option<u32> {
     let mut total = [0f64; LANES];
     let mut top = [0f64; LANES];
-    let groups = sum.chunks_exact(LANES).zip(squares.chunks_exact(LANES));
-    for (s, q) in groups.take(lanes / LANES) {
+    let rows = row.chunks_exact_mut(LANES).zip(new.chunks_exact(LANES));
+    let sums = sum
+        .chunks_exact_mut(LANES)
+        .zip(squares.chunks_exact_mut(LANES));
+    for ((row, new), (s, q)) in rows.zip(sums).take(lanes / LANES) {
         for j in 0..LANES {
-            let (part, deviation) = permille(f64::from(s[j]), exact(q[j]));
+            let (o, x) = (i32::from(row[j]), i32::from(new[j]));
+            row[j] = new[j];
+            // x^2 - o^2, as a product of two exact factors.
+            let change = f64::from(x - o);
+            s[j] += change;
+            q[j] += change * f64::from(x + o);
+            let (part, deviation) = permille(s[j], q[j]);
             total[j] += part;
             top[j] = if deviation > top[j] {
                 deviation
@@ -188,25 +184,18 @@ fn wander_total(
         .then(|| total.iter().sum::<f64>() as u32)
 }
 
-/// `v as f64` for `v < 2^52`, exactly: a sum of fifty squared `u16`s is.
-#[inline(always)]
-fn exact(v: u64) -> f64 {
-    const TWO_52: f64 = 4_503_599_627_370_496.0;
-    f64::from_bits(v | TWO_52.to_bits()) - TWO_52
-}
-
-/// [`wander_total`] in the chip's own integers.
+/// [`slide`]'s total in the chip's own integers.
 #[cold]
 #[inline(never)]
 fn wander_total_exact(
-    sum: &[u32; MAX_SUBCARRIERS],
-    squares: &[u64; MAX_SUBCARRIERS],
+    sum: &[f64; MAX_SUBCARRIERS],
+    squares: &[f64; MAX_SUBCARRIERS],
     n: usize,
 ) -> u32 {
     let w = WINDOW as u64;
     let mut total = 0u32;
     for (&s, &q) in sum.iter().zip(squares).take(n) {
-        let s = u64::from(s);
+        let (s, q) = (s as u64, q as u64);
         let mean = s / w;
         if mean != 0 {
             let deviation = isqrt64(256 * (w * q - s * s)) / w;
