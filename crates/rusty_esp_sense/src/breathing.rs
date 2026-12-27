@@ -19,7 +19,7 @@ const MAX_LAGS: usize = 128;
 /// Products taken together.
 const GROUP: usize = 32;
 
-/// Pairs multiplied at every lag: the window and zeros, whole groups.
+/// The most pairs multiplied at a lag: the window and zeros, whole groups.
 const SPAN: usize = POINTS.next_multiple_of(GROUP);
 
 /// What one estimate said.
@@ -178,8 +178,8 @@ impl Breathing {
 fn correlate(series: &[i16; POINTS], summed: &mut [i32]) -> bool {
     let sum: i32 = series.iter().map(|&v| i32::from(v)).sum();
     let mean = sum / POINTS as i32;
-    // Zeros after the window: every lag then multiplies the same number of
-    // pairs, and those past the overlap add nothing.
+    // Zeros after the window: a lag multiplies whole groups of pairs, and
+    // those past the overlap add nothing.
     let mut x = [0i16; SPAN + MAX_LAGS];
     for (d, &v) in x.iter_mut().zip(series) {
         *d = (i32::from(v) - mean).clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
@@ -195,33 +195,52 @@ fn correlate(series: &[i16; POINTS], summed: &mut [i32]) -> bool {
     // larger than the energy: when that fits 32 bits, so do they all.
     let narrow = energy <= i64::from(i32::MAX);
     for ((total, lag), shifted) in summed.iter_mut().zip(1..).zip(x[1..].windows(SPAN)) {
+        let overlap = POINTS - lag;
         let r = if narrow {
-            dot(window, shifted)
+            dot(window, shifted, overlap)
         } else {
             dot_wide(window, shifted)
         };
-        let overlap = POINTS as i64 - lag;
+        let overlap = overlap as i64;
         *total += (r * 1000 * POINTS as i64 / (overlap * energy)).clamp(-2000, 2000) as i32;
     }
     true
 }
 
-/// `Σ a·b` where no partial sum leaves 32 bits.
+/// `Σ a·b` over the `overlap` pairs and the rest of their last group, where
+/// no partial sum leaves 32 bits. A lag near the end of the band overlaps by
+/// 132 of the 200 points: five groups, not seven.
 ///
 /// Summed a group at a time: over a group of this fixed size the compiler
 /// uses the processor's multiply-and-add of eight pairs, which it does not
-/// find in one long sum.
+/// find in one long sum. Four pairs a trip change nothing there; they are
+/// for a build that is optimised for size and leaves loops scalar.
 #[inline(never)]
-fn dot(a: &[i16; SPAN], b: &[i16]) -> i64 {
+fn dot(a: &[i16; SPAN], b: &[i16], overlap: usize) -> i64 {
+    let pairs = overlap.next_multiple_of(GROUP).min(SPAN);
+    let (a, b) = (&a[..pairs], &b[..pairs]);
     let mut s = 0i32;
     for (a, b) in a.chunks_exact(GROUP).zip(b.chunks_exact(GROUP)) {
+        let (Some(a), Some(b)) = (a.first_chunk::<GROUP>(), b.first_chunk::<GROUP>()) else {
+            break;
+        };
         let mut group = 0i32;
-        for (&x, &y) in a.iter().zip(b) {
-            group = group.wrapping_add(i32::from(x) * i32::from(y));
+        for k in 0..GROUP / 4 {
+            let k = 4 * k;
+            group = group
+                .wrapping_add(product(a[k], b[k]))
+                .wrapping_add(product(a[k + 1], b[k + 1]))
+                .wrapping_add(product(a[k + 2], b[k + 2]))
+                .wrapping_add(product(a[k + 3], b[k + 3]));
         }
         s = s.wrapping_add(group);
     }
     i64::from(s)
+}
+
+#[inline(always)]
+fn product(a: i16, b: i16) -> i32 {
+    i32::from(a) * i32::from(b)
 }
 
 /// `Σ a·b`, whatever they are.
