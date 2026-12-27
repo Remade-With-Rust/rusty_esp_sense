@@ -298,11 +298,6 @@ impl Model {
             .map(str::to_owned)
             .collect();
         let width = window.width(subcarriers);
-        let encoder = if features > 0 {
-            Some(RandomFeatures::new(seed, width, features)?)
-        } else {
-            None
-        };
         let ridge = Ridge {
             norm: Standardize {
                 mean: f32s("ridge.mean")?,
@@ -312,16 +307,34 @@ impl Model {
             intercept: f32s("ridge.intercept")?,
             outputs,
         };
-        if labels.len() != outputs || ridge.beta.len() != ridge.norm.mean.len() * outputs {
+        let input = Standardize {
+            mean: f32s("input.mean")?,
+            std: f32s("input.std")?,
+        };
+        // Every tensor against the widths the header names, before the
+        // encoder is generated from them: a short `std` would leave the
+        // columns past its end unscaled without a word, and a wrong `features`
+        // would size an allocation.
+        let inner = if features > 0 { features } else { width };
+        if labels.len() != outputs
+            || input.mean.len() != width
+            || input.std.len() != width
+            || ridge.norm.mean.len() != inner
+            || ridge.norm.std.len() != inner
+            || ridge.intercept.len() != outputs
+            || Some(ridge.beta.len()) != inner.checked_mul(outputs)
+        {
             return Err(crate::Error::Model("shapes disagree".into()));
         }
+        let encoder = if features > 0 {
+            Some(RandomFeatures::new(seed, width, features)?)
+        } else {
+            None
+        };
         Ok(Model {
             window,
             subcarriers,
-            input: Standardize {
-                mean: f32s("input.mean")?,
-                std: f32s("input.std")?,
-            },
+            input,
             encoder,
             ridge,
             labels,
@@ -402,6 +415,51 @@ mod tests {
             assert_eq!(back.window, win);
             assert_eq!(m.scores(&x).unwrap(), back.scores(&x).unwrap());
             let _ = std::fs::remove_file(&dir);
+        }
+    }
+
+    /// A file whose tensors do not have the widths its header names is not a
+    /// model: a short `std` once loaded, and its scores were wrong without a
+    /// word, the columns past its end never scaled.
+    #[test]
+    fn a_model_file_whose_shapes_disagree_is_refused() {
+        let (x, y) = data(40);
+        let win = WindowConfig {
+            frames: 10,
+            centre: true,
+            wander: false,
+        };
+        for features in [0, 64] {
+            let cfg = FitConfig {
+                features,
+                ..FitConfig::DEFAULT
+            };
+            let m = Model::fit(&x, &y, labels(), 8, win, cfg).unwrap();
+            let path = std::env::temp_dir().join(format!(
+                "rusty_esp_sense-shapes-{features}-{}.safetensors",
+                std::process::id()
+            ));
+            m.save(&path).unwrap();
+            assert!(Model::load(&path).is_ok());
+            for name in [
+                "input.mean",
+                "input.std",
+                "ridge.mean",
+                "ridge.std",
+                "ridge.intercept",
+            ] {
+                let mut t = candle_core::safetensors::load(&path, &Device::Cpu).unwrap();
+                let short = t[name].narrow(0, 0, t[name].dims()[0] - 1).unwrap();
+                t.insert(name.into(), short.contiguous().unwrap());
+                let bad = path.with_extension("bad");
+                candle_core::safetensors::save(&t, &bad).unwrap();
+                assert!(
+                    matches!(Model::load(&bad), Err(crate::Error::Model(_))),
+                    "{name}, {features} features"
+                );
+                let _ = std::fs::remove_file(&bad);
+            }
+            let _ = std::fs::remove_file(&path);
         }
     }
 
