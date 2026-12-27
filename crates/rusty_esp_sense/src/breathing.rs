@@ -16,6 +16,12 @@ const POINTS: usize = 200;
 /// The most lags the original correlates at.
 const MAX_LAGS: usize = 128;
 
+/// Products taken together.
+const GROUP: usize = 32;
+
+/// Pairs multiplied at every lag: the window and zeros, whole groups.
+const SPAN: usize = POINTS.next_multiple_of(GROUP);
+
 /// What one estimate said.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Estimate {
@@ -174,11 +180,13 @@ fn correlate(series: &[i16; POINTS], summed: &mut [i32]) -> bool {
     let mean = sum / POINTS as i32;
     // Zeros after the window: every lag then multiplies the same number of
     // pairs, and those past the overlap add nothing.
-    let mut x = [0i16; POINTS + MAX_LAGS];
+    let mut x = [0i16; SPAN + MAX_LAGS];
     for (d, &v) in x.iter_mut().zip(series) {
         *d = (i32::from(v) - mean).clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
     }
-    let window: &[i16; POINTS] = x.first_chunk().unwrap_or(series);
+    let Some(window) = x.first_chunk::<SPAN>() else {
+        return false;
+    };
     let energy: i64 = window.iter().map(|&v| i64::from(i32::from(v).pow(2))).sum();
     if energy <= 0 {
         return false;
@@ -186,7 +194,7 @@ fn correlate(series: &[i16; POINTS], summed: &mut [i32]) -> bool {
     // By Cauchy-Schwarz no sum of these products, whole or partial, is
     // larger than the energy: when that fits 32 bits, so do they all.
     let narrow = energy <= i64::from(i32::MAX);
-    for ((total, lag), shifted) in summed.iter_mut().zip(1..).zip(x[1..].windows(POINTS)) {
+    for ((total, lag), shifted) in summed.iter_mut().zip(1..).zip(x[1..].windows(SPAN)) {
         let r = if narrow {
             dot(window, shifted)
         } else {
@@ -199,11 +207,19 @@ fn correlate(series: &[i16; POINTS], summed: &mut [i32]) -> bool {
 }
 
 /// `Σ a·b` where no partial sum leaves 32 bits.
+///
+/// Summed a group at a time: over a group of this fixed size the compiler
+/// uses the processor's multiply-and-add of eight pairs, which it does not
+/// find in one long sum.
 #[inline(never)]
-fn dot(a: &[i16; POINTS], b: &[i16]) -> i64 {
+fn dot(a: &[i16; SPAN], b: &[i16]) -> i64 {
     let mut s = 0i32;
-    for (&x, &y) in a.iter().zip(b) {
-        s = s.wrapping_add(i32::from(x) * i32::from(y));
+    for (a, b) in a.chunks_exact(GROUP).zip(b.chunks_exact(GROUP)) {
+        let mut group = 0i32;
+        for (&x, &y) in a.iter().zip(b) {
+            group = group.wrapping_add(i32::from(x) * i32::from(y));
+        }
+        s = s.wrapping_add(group);
     }
     i64::from(s)
 }
@@ -211,7 +227,7 @@ fn dot(a: &[i16; POINTS], b: &[i16]) -> i64 {
 /// `Σ a·b`, whatever they are.
 #[cold]
 #[inline(never)]
-fn dot_wide(a: &[i16; POINTS], b: &[i16]) -> i64 {
+fn dot_wide(a: &[i16; SPAN], b: &[i16]) -> i64 {
     a.iter()
         .zip(b)
         .map(|(&x, &y)| i64::from(i32::from(x) * i32::from(y)))
