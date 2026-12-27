@@ -18,10 +18,11 @@
 
 use rayon::prelude::*;
 use rusty_esp_signal_core::esp_core::Micros;
-use rusty_esp_signal_core::radar::csi::{Config as DetectorConfig, PresenceDetector};
+use rusty_esp_signal_core::radar::csi::Config as DetectorConfig;
 use rusty_esp_signal_core::radar::fall::{FallConfig, FallDetector};
 
 use crate::bench::{Recording, Scenario};
+use crate::detector::Detector;
 use crate::prof::{self, Counter, Stage};
 
 /// One capture's wander stream: `(at, permille)` per frame.
@@ -33,7 +34,7 @@ pub fn wander_stream(r: &Recording) -> Stream {
     let _g = prof::scope(Stage::Detector);
     prof::add(Counter::DetectorPushes, r.capture.samples.len() as u64);
     prof::add(Counter::FeatureComputations, r.capture.samples.len() as u64);
-    let mut det = PresenceDetector::<50>::new(DetectorConfig::normalised_default());
+    let mut det = Detector::new(DetectorConfig::normalised_default());
     let mut out = Vec::with_capacity(r.capture.samples.len());
     for s in &r.capture.samples {
         let Some(f) = crate::chip::normalised(s) else {
@@ -54,7 +55,7 @@ pub fn wander_peak(r: &Recording) -> u16 {
     let _g = prof::scope(Stage::Detector);
     prof::add(Counter::DetectorPushes, r.capture.samples.len() as u64);
     prof::add(Counter::FeatureComputations, r.capture.samples.len() as u64);
-    let mut det = PresenceDetector::<50>::new(DetectorConfig::normalised_default());
+    let mut det = Detector::new(DetectorConfig::normalised_default());
     let mut peak = 0u16;
     let mut any = false;
     for s in &r.capture.samples {

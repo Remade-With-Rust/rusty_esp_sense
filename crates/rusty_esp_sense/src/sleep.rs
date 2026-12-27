@@ -27,9 +27,10 @@
 //! Stages. REM, light and deep sleep need polysomnography to label and to
 //! validate; there is none, so there are none.
 
+use crate::detector::Detector;
 use crate::prof::{self, Counter, Stage};
 use rusty_esp_signal_core::esp_core::Micros;
-use rusty_esp_signal_core::radar::csi::{Config as DetectorConfig, PresenceDetector};
+use rusty_esp_signal_core::radar::csi::Config as DetectorConfig;
 use rusty_esp_signal_core::radar::csi_stream::Sample;
 use rusty_esp_signal_core::radar::vitals::{VitalsConfig, VitalsEstimator};
 
@@ -144,7 +145,7 @@ where
 /// timestamp, and no iterator chain between the loop and the estimators.
 pub struct EpochBuilder {
     cfg: NightConfig,
-    det: PresenceDetector<50>,
+    det: Detector,
     vit: Box<VitalsEstimator<200>>,
     out: Vec<Epoch>,
     start: Option<Micros>,
@@ -160,7 +161,7 @@ impl EpochBuilder {
     pub fn new(cfg: &NightConfig) -> Self {
         EpochBuilder {
             cfg: *cfg,
-            det: PresenceDetector::new(DetectorConfig::normalised_default()),
+            det: Detector::new(DetectorConfig::normalised_default()),
             vit: Box::new(VitalsEstimator::new(VitalsConfig::breathing(cfg.frame_hz))),
             out: Vec::new(),
             start: None,

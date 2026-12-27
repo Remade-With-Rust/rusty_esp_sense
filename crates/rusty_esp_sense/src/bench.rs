@@ -33,10 +33,11 @@
 use std::path::Path;
 
 use rusty_esp_signal_core::esp_core::Micros;
-use rusty_esp_signal_core::radar::csi::{Config as DetectorConfig, PresenceDetector, Verdict};
+use rusty_esp_signal_core::radar::csi::Config as DetectorConfig;
 use rusty_esp_signal_core::radar::csi_stream::TAG_C6_HT20_NATURAL;
 
 use crate::capture::{self, Capture};
+use crate::detector::Detector;
 use crate::encoder::RandomFeatures;
 use crate::model::{FitConfig, Model};
 use crate::prof::{self, Counter, Stage};
@@ -327,7 +328,7 @@ fn prepare(c: &Capture, cfg: WindowConfig, b: &mut WindowBuilder) -> (Flat, Vec<
     prof::add(Counter::DetectorPushes, c.samples.len() as u64);
     prof::add(Counter::FeatureComputations, c.samples.len() as u64);
     let frames = cfg.frames.max(1);
-    let mut det = PresenceDetector::<50>::new(DetectorConfig::normalised_default());
+    let mut det = Detector::new(DetectorConfig::normalised_default());
     b.reset();
     // A window takes exactly `frames` frames and a call is made every
     // `frames` frames, so there are at most samples / frames of each: sized
@@ -350,10 +351,10 @@ fn prepare(c: &Capture, cfg: WindowConfig, b: &mut WindowBuilder) -> (Flat, Vec<
             count += 1;
         }
         if let Some(f) = &norm {
-            let verdict = det.push(f, Micros(s.at.0));
+            let present = det.push(f, Micros(s.at.0));
             seen += 1;
             if seen % frames == 0 {
-                calls.push(matches!(verdict, Verdict::Present { .. }));
+                calls.push(present);
             }
         }
     }
