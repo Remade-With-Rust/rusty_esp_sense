@@ -177,9 +177,15 @@ impl EpochBuilder {
     pub fn push(&mut self, at: Micros, s: &Sample) {
         self.pushed += 1;
         let start = self.start.get_or_insert(at);
-        while at.0 >= start.0 + self.cfg.epoch.0 {
+        // The epochs a gap spans in one step: the first may hold frames, the
+        // rest hold none and are not reported. Walked one at a time, a single
+        // row with an absurd time (the parser reads any finite number of
+        // seconds) kept a night here for good.
+        let epoch = self.cfg.epoch.0.max(1);
+        let passed = at.0.saturating_sub(start.0) / epoch;
+        if passed > 0 {
             close(*start, self.frames, self.moving, self.breath, &mut self.out);
-            *start = Micros(start.0 + self.cfg.epoch.0);
+            *start = Micros(start.0 + passed * epoch);
             self.frames = 0;
             self.moving = 0;
             self.breath = None;
@@ -382,6 +388,24 @@ mod tests {
         assert!(sum.awakenings >= 1, "{sum:?}");
         assert_eq!(sum.asleep_breathing_bpm, Some(14.0));
         assert!(sum.efficiency > 0.5 && sum.efficiency < 1.0, "{sum:?}");
+    }
+
+    /// One row stamped at the end of time is a gap, not a hang; and a gap
+    /// leaves the epochs after it on the grid they were on.
+    #[test]
+    fn a_gap_of_any_length_is_one_step() {
+        use rusty_esp_signal_core::radar::csi_stream::TAG_DENSE_64;
+        let cfg = NightConfig::DEFAULT;
+        let frame = Sample::from_iq(Micros(0), -40, 6, TAG_DENSE_64, &[20i8; 128]).unwrap();
+        let mut b = EpochBuilder::new(&cfg);
+        for k in 0..100u64 {
+            b.push(Micros(7 + k * 20_000), &frame);
+        }
+        b.push(Micros(7 + 100_000_000), &frame);
+        b.push(Micros(u64::MAX), &frame);
+        let starts: Vec<u64> = b.finish().iter().map(|e| e.start.0).collect();
+        let end = u64::MAX - (u64::MAX - 7) % cfg.epoch.0;
+        assert_eq!(starts, [7, 7 + 3 * cfg.epoch.0, end]);
     }
 
     #[test]
