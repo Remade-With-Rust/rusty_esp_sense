@@ -30,7 +30,9 @@ pub(crate) struct Estimate {
 /// `VitalsEstimator<200>` without a high-pass, for hosts.
 pub(crate) struct Breathing {
     config: VitalsConfig,
-    ring: [[i16; MAX_SUBCARRIERS]; POINTS],
+    /// By subcarrier: a window is read whole every second, and written one
+    /// point at a time.
+    ring: [[i16; POINTS]; MAX_SUBCARRIERS],
     acc: [i32; MAX_SUBCARRIERS],
     acc_n: u16,
     count: u8,
@@ -44,7 +46,7 @@ impl Breathing {
     pub(crate) const fn new(config: VitalsConfig) -> Self {
         Breathing {
             config,
-            ring: [[0; MAX_SUBCARRIERS]; POINTS],
+            ring: [[0; POINTS]; MAX_SUBCARRIERS],
             acc: [0; MAX_SUBCARRIERS],
             acc_n: 0,
             count: 0,
@@ -75,8 +77,8 @@ impl Breathing {
             return None;
         }
         let d = i32::from(self.acc_n);
-        for (s, a) in self.ring[self.next][..n].iter_mut().zip(&mut self.acc[..n]) {
-            *s = (*a / d) as i16;
+        for (series, a) in self.ring[..n].iter_mut().zip(&mut self.acc[..n]) {
+            series[self.next] = (*a / d) as i16;
             *a = 0;
         }
         self.acc_n = 0;
@@ -95,9 +97,9 @@ impl Breathing {
     /// Subcarrier `sc`'s window, oldest first.
     fn series(&self, sc: usize) -> [i16; POINTS] {
         let mut x = [0i16; POINTS];
-        for (f, slot) in x.iter_mut().enumerate() {
-            *slot = self.ring[(self.next + f) % POINTS][sc];
-        }
+        let (newer, older) = self.ring[sc].split_at(self.next);
+        x[..older.len()].copy_from_slice(older);
+        x[older.len()..].copy_from_slice(newer);
         x
     }
 
