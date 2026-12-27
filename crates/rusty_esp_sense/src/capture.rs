@@ -270,20 +270,51 @@ fn plain_row(rest: &[u8]) -> Option<(Row, usize)> {
     p = &p[len..];
     let mut t = None;
     if let Some(field) = p.strip_prefix(b",") {
-        let end = memchr::memchr(b'\n', field)?;
-        let text = field[..end].strip_suffix(b"\r").unwrap_or(&field[..end]);
-        let secs: f64 = core::str::from_utf8(text).ok()?.parse().ok()?;
-        if !secs.is_finite() || secs < 0.0 {
-            return None;
-        }
+        let (secs, len) = plain_seconds(field)?;
         prof::add(Counter::FieldParses, 1);
         t = Some(secs);
-        p = &field[end..];
-    } else {
-        p = p.strip_prefix(b"\r").unwrap_or(p);
+        p = &field[len..];
     }
+    p = p.strip_prefix(b"\r").unwrap_or(p);
     p = p.strip_prefix(b"\n")?;
     Some(((rssi, iq, n, t), rest.len() - p.len()))
+}
+
+/// The time `field` starts with -- digits, or digits, a point and digits --
+/// and its length: what `f64::from_str` gives for those bytes. `None` for a
+/// longer or differently written one, which the general parser reads.
+///
+/// The digits are one integer over a power of ten. With fifteen digits or
+/// fewer both are exact in an `f64`, so the one division rounds once, and is
+/// the nearest `f64` to the decimal: the same bits (Clinger's fast path).
+fn plain_seconds(field: &[u8]) -> Option<(f64, usize)> {
+    const TENS: [f64; 16] = [
+        1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15,
+    ];
+    let digits = |mut v: u64, from: usize| {
+        let mut k = from;
+        while let Some(d) = field.get(k).map(|b| b.wrapping_sub(b'0')) {
+            if d > 9 || k == 16 {
+                break;
+            }
+            v = v * 10 + u64::from(d);
+            k += 1;
+        }
+        (v, k)
+    };
+    let (whole, point) = digits(0, 0);
+    if point == 0 || point > 15 {
+        return None;
+    }
+    if field.get(point) != Some(&b'.') {
+        return Some((whole as f64, point));
+    }
+    let (value, end) = digits(whole, point + 1);
+    let places = end - point - 1;
+    if places == 0 || end == 16 && field.get(16).is_some_and(u8::is_ascii_digit) {
+        return None;
+    }
+    Some((value as f64 / TENS.get(places)?, end))
 }
 
 /// The number at the start of `p` and the `end` byte after it, both taken
@@ -391,6 +422,57 @@ mod tests {
     use rusty_esp_signal_core::radar::csi_stream::TAG_C6_HT20_NATURAL;
 
     use super::*;
+
+    /// The short way to a time gives `f64::from_str`'s bits, or declines.
+    #[test]
+    fn a_plain_time_is_the_std_parse_of_it() {
+        let mut z = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = |n: u64| {
+            z ^= z << 13;
+            z ^= z >> 7;
+            z ^= z << 17;
+            z % n
+        };
+        let mut read = 0;
+        for _ in 0..400_000 {
+            let mut s = String::new();
+            for _ in 0..next(9) {
+                s.push(char::from(b'0' + next(10) as u8));
+            }
+            if next(8) != 0 {
+                s.push('.');
+            }
+            for _ in 0..next(10) {
+                s.push(char::from(b'0' + next(10) as u8));
+            }
+            let digits = s.len();
+            s.push_str(["", "\n", "\r\n", "e3", ".", ",1"][next(6) as usize]);
+            if let Some((v, len)) = plain_seconds(s.as_bytes()) {
+                assert!(len <= digits, "{s:?}");
+                assert_eq!(
+                    v.to_bits(),
+                    s[..len].parse::<f64>().unwrap().to_bits(),
+                    "{s:?}"
+                );
+                assert!(!s[len..].starts_with(|c: char| c.is_ascii_digit()), "{s:?}");
+                read += 1;
+            }
+        }
+        assert!(read > 250_000, "{read}");
+        for s in [
+            "",
+            ".",
+            ".5",
+            "5.",
+            "-1",
+            "+1",
+            "inf",
+            "NaN",
+            "1234567890.1234567",
+        ] {
+            assert!(plain_seconds(s.as_bytes()).is_none(), "{s:?}");
+        }
+    }
 
     fn line(rssi: i8, v: i8) -> String {
         let mut s = format!("CSI_DATA,{rssi},128");
