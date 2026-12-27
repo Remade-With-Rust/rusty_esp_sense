@@ -193,7 +193,7 @@ pub fn windows(samples: &[Sample], cfg: WindowConfig) -> Windows {
     let mut b = WindowBuilder::new(cfg);
     let mut data = Vec::new();
     for s in samples {
-        let norm = s.features().ok().map(|f| f.normalised());
+        let norm = crate::chip::normalised(s);
         if let Some(w) = b.push(norm.as_ref()) {
             data.push(w);
         }
@@ -240,7 +240,7 @@ pub fn windows_flat(samples: &[Sample], cfg: WindowConfig) -> FlatWindows {
     let mut data = Vec::new();
     let mut count = 0usize;
     for s in samples {
-        let norm = s.features().ok().map(|f| f.normalised());
+        let norm = crate::chip::normalised(s);
         if data.capacity() == 0 {
             if let Some(f) = &norm {
                 data.reserve_exact(most * cfg.width(f.amplitudes().len()));

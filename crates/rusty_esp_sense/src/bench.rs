@@ -338,7 +338,7 @@ fn prepare(c: &Capture, cfg: WindowConfig, b: &mut WindowBuilder) -> (Flat, Vec<
     let mut calls = Vec::with_capacity(most);
     let mut seen = 0usize;
     for s in &c.samples {
-        let norm = s.features().ok().map(|f| f.normalised());
+        let norm = crate::chip::normalised(s);
         if data.capacity() == 0 {
             if let Some(f) = &norm {
                 // The width is known from the first frame: every window of

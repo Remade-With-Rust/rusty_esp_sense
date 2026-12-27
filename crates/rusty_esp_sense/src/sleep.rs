@@ -182,8 +182,9 @@ impl EpochBuilder {
             self.moving = 0;
             self.breath = None;
         }
-        let Ok(f) = s.features() else { return };
-        let norm = f.normalised();
+        let Some(norm) = crate::chip::normalised(s) else {
+            return;
+        };
         self.det.push(&norm, at);
         if let Some(v) = self.vit.push(&norm, at) {
             if v.accepted {

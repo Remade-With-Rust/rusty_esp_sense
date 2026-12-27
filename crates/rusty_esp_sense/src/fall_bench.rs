@@ -36,8 +36,10 @@ pub fn wander_stream(r: &Recording) -> Stream {
     let mut det = PresenceDetector::<50>::new(DetectorConfig::normalised_default());
     let mut out = Vec::with_capacity(r.capture.samples.len());
     for s in &r.capture.samples {
-        let Ok(f) = s.features() else { continue };
-        det.push(&f.normalised(), s.at);
+        let Some(f) = crate::chip::normalised(s) else {
+            continue;
+        };
+        det.push(&f, s.at);
         // The window must fill before the wander means anything.
         if det.warm() {
             out.push((s.at, det.wander()));
@@ -56,8 +58,10 @@ pub fn wander_peak(r: &Recording) -> u16 {
     let mut peak = 0u16;
     let mut any = false;
     for s in &r.capture.samples {
-        let Ok(f) = s.features() else { continue };
-        det.push(&f.normalised(), s.at);
+        let Some(f) = crate::chip::normalised(s) else {
+            continue;
+        };
+        det.push(&f, s.at);
         if det.warm() {
             peak = if any {
                 peak.max(det.wander())

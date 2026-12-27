@@ -37,6 +37,7 @@
 
 pub mod bench;
 pub mod capture;
+mod chip;
 pub mod encoder;
 pub mod fall_bench;
 mod host;
