@@ -242,7 +242,7 @@ type Row = (i8, [i8; MAX_IQ], usize, Option<f64>);
 /// row this accepts is one they accept, with the same values.
 fn plain_row(rest: &[u8]) -> Option<(Row, usize)> {
     let mut p = rest.strip_prefix(b"CSI_DATA,")?;
-    let rssi = plain_i8(&mut p, b',')?;
+    let rssi = plain_i8(&mut p)?;
     let mut n = 0usize;
     loop {
         let (&c, tail) = p.split_first()?;
@@ -262,7 +262,7 @@ fn plain_row(rest: &[u8]) -> Option<(Row, usize)> {
     let mut iq = [0i8; MAX_IQ];
     let (last, all_but_last) = iq[..n].split_last_mut()?;
     for v in all_but_last {
-        *v = plain_i8(&mut p, b',')?;
+        *v = plain_i8(&mut p)?;
     }
     // The last value ends the line, or a time follows it.
     let (value, len) = plain_number(p)?;
@@ -317,16 +317,38 @@ fn plain_seconds(field: &[u8]) -> Option<(f64, usize)> {
     Some((value as f64 / TENS.get(places)?, end))
 }
 
-/// The number at the start of `p` and the `end` byte after it, both taken
-/// off `p`.
+/// The number at the start of `p` and the comma after it, both taken off
+/// `p`.
 #[inline(always)]
-fn plain_i8(p: &mut &[u8], end: u8) -> Option<i8> {
-    let (value, len) = plain_number(p)?;
-    if p[len] != end {
-        return None;
+fn plain_i8(p: &mut &[u8]) -> Option<i8> {
+    // The longest number and its comma, checked once.
+    let &[a, b, c, d, e] = p.first_chunk()?;
+    let (value, len) = if a == b'-' {
+        let (v, len) = magnitude([b, c, d, e], 128)?;
+        (v.wrapping_neg(), len + 1)
+    } else {
+        magnitude([a, b, c, d], 127)?
+    };
+    *p = &p[len..];
+    Some(value as i8)
+}
+
+/// The one to three digits `f` starts with, `most` or less, and their length
+/// with the comma that must follow. Each length has its own way out, so a
+/// value pays for the digits it has and asks for its sign once.
+#[inline(always)]
+fn magnitude(f: [u8; 4], most: u32) -> Option<(u8, usize)> {
+    let digit = |b: u8| Some(b.wrapping_sub(b'0')).filter(|&d| d < 10);
+    let v = digit(f[0])?;
+    if f[1] == b',' {
+        return Some((v, 2));
     }
-    *p = &p[len + 1..];
-    Some(value)
+    let v = v * 10 + digit(f[1])?;
+    if f[2] == b',' {
+        return Some((v, 3));
+    }
+    let v = u32::from(v) * 10 + u32::from(digit(f[2])?);
+    (v <= most && f[3] == b',').then_some((v as u8, 4))
 }
 
 /// The number of one to three digits, perhaps negative, that `p` starts
