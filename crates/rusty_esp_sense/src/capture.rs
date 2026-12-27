@@ -64,26 +64,34 @@ pub fn parse_bytes(name: &str, bytes: &[u8], layout: u8, frame_us: u64) -> crate
     let _g = prof::scope(Stage::Parse);
     let mut samples = Vec::with_capacity(bytes.len() / 400);
     let mut rejected = 0usize;
-    // Lines are found with `memchr`'s vectorised search; the segments are
-    // exactly `bytes.split(|&b| b == b'\n')`'s, the last one included.
+    // A row as every exporter writes it is read in ONE pass, its end found
+    // by reading it. Any other line is found with `memchr`'s vectorised
+    // search and read the general way; the lines are exactly
+    // `bytes.split(|&b| b == b'\n')`'s, the last one included.
     let mut start = 0usize;
-    for end in memchr::memchr_iter(b'\n', bytes).chain(core::iter::once(bytes.len())) {
-        let raw = &bytes[start..end];
-        start = end + 1;
-        let parsed = if raw.is_ascii() {
-            let line = trim_ascii(raw);
-            if line.is_empty() {
-                continue;
-            }
-            row_ascii(line)
+    while start <= bytes.len() {
+        let parsed = if let Some((row, used)) = plain_row(&bytes[start..]) {
+            start += used;
+            Some(row)
         } else {
-            prof::add(Counter::Utf8Bytes, raw.len() as u64);
-            let text = core::str::from_utf8(raw).map_err(|_| not_utf8())?;
-            let line = text.trim();
-            if line.is_empty() {
-                continue;
+            let end = memchr::memchr(b'\n', &bytes[start..]).map_or(bytes.len(), |i| start + i);
+            let raw = &bytes[start..end];
+            start = end + 1;
+            if raw.is_ascii() {
+                let line = trim_ascii(raw);
+                if line.is_empty() {
+                    continue;
+                }
+                row_ascii(line)
+            } else {
+                prof::add(Counter::Utf8Bytes, raw.len() as u64);
+                let text = core::str::from_utf8(raw).map_err(|_| not_utf8())?;
+                let line = text.trim();
+                if line.is_empty() {
+                    continue;
+                }
+                row(line)
             }
-            row(line)
         };
         match parsed {
             Some((rssi, iq, n, t)) => {
@@ -222,8 +230,103 @@ fn parse_len(f: &[u8]) -> Option<usize> {
     Some(v)
 }
 
+/// A row's RSSI, I/Q, how much of the I/Q it filled, and its time if it has
+/// one.
+type Row = (i8, [i8; MAX_IQ], usize, Option<f64>);
+
+/// The row at the start of `rest` and the bytes it takes, its newline
+/// included -- when it is written the plain way: the tag, then decimal
+/// numbers of one to three digits with at most a minus sign, commas alone
+/// between them, then `\n` or `\r\n`. `None` for anything else, which says
+/// nothing about the line but that [`row_ascii`] or [`row`] must read it: a
+/// row this accepts is one they accept, with the same values.
+fn plain_row(rest: &[u8]) -> Option<(Row, usize)> {
+    let mut p = rest.strip_prefix(b"CSI_DATA,")?;
+    let rssi = plain_i8(&mut p, b',')?;
+    let mut n = 0usize;
+    loop {
+        let (&c, tail) = p.split_first()?;
+        p = tail;
+        if c == b',' {
+            break;
+        }
+        if !c.is_ascii_digit() || n > MAX_IQ {
+            return None;
+        }
+        n = n * 10 + usize::from(c - b'0');
+    }
+    // No values, or too many: not a frame, and not this function's call.
+    if n == 0 || n > MAX_IQ {
+        return None;
+    }
+    let mut iq = [0i8; MAX_IQ];
+    let (last, all_but_last) = iq[..n].split_last_mut()?;
+    for v in all_but_last {
+        *v = plain_i8(&mut p, b',')?;
+    }
+    // The last value ends the line, or a time follows it.
+    let (value, len) = plain_number(p)?;
+    *last = value;
+    p = &p[len..];
+    let mut t = None;
+    if let Some(field) = p.strip_prefix(b",") {
+        let end = memchr::memchr(b'\n', field)?;
+        let text = field[..end].strip_suffix(b"\r").unwrap_or(&field[..end]);
+        let secs: f64 = core::str::from_utf8(text).ok()?.parse().ok()?;
+        if !secs.is_finite() || secs < 0.0 {
+            return None;
+        }
+        prof::add(Counter::FieldParses, 1);
+        t = Some(secs);
+        p = &field[end..];
+    } else {
+        p = p.strip_prefix(b"\r").unwrap_or(p);
+    }
+    p = p.strip_prefix(b"\n")?;
+    Some(((rssi, iq, n, t), rest.len() - p.len()))
+}
+
+/// The number at the start of `p` and the `end` byte after it, both taken
+/// off `p`.
+#[inline(always)]
+fn plain_i8(p: &mut &[u8], end: u8) -> Option<i8> {
+    let (value, len) = plain_number(p)?;
+    if p[len] != end {
+        return None;
+    }
+    *p = &p[len + 1..];
+    Some(value)
+}
+
+/// The number of one to three digits, perhaps negative, that `p` starts
+/// with, and its length, which is always less than `p`'s: a number at the
+/// very end of the file is left to the general parser.
+#[inline(always)]
+fn plain_number(p: &[u8]) -> Option<(i8, usize)> {
+    // The longest number and the byte after it, checked once.
+    let p: &[u8; 5] = p.first_chunk()?;
+    let neg = p[0] == b'-';
+    let s = usize::from(neg);
+    let digit = |k: usize| {
+        let d = p[k].wrapping_sub(b'0');
+        (d < 10).then_some(i32::from(d))
+    };
+    let mut v = digit(s)?;
+    let mut len = s + 1;
+    if let Some(d) = digit(s + 1) {
+        v = v * 10 + d;
+        len = s + 2;
+        if let Some(d) = digit(s + 2) {
+            v = v * 10 + d;
+            len = s + 3;
+        }
+    }
+    let v = if neg { -v } else { v };
+    Some((i8::try_from(v).ok()?, len))
+}
+
 /// [`row`], for an ASCII line.
-fn row_ascii(line: &[u8]) -> Option<(i8, [i8; MAX_IQ], usize, Option<f64>)> {
+fn row_ascii(line: &[u8]) -> Option<Row> {
     let mut fields = line.split(|&b| b == b',');
     if fields.next()? != b"CSI_DATA" {
         return None;
@@ -251,7 +354,7 @@ fn row_ascii(line: &[u8]) -> Option<(i8, [i8; MAX_IQ], usize, Option<f64>)> {
     Some((rssi, iq, n, t))
 }
 
-fn row(line: &str) -> Option<(i8, [i8; MAX_IQ], usize, Option<f64>)> {
+fn row(line: &str) -> Option<Row> {
     let mut fields = line.split(',');
     if fields.next()? != "CSI_DATA" {
         return None;
@@ -355,6 +458,92 @@ mod tests {
             }
         }
         assert_eq!(checked, 2400);
+    }
+
+    /// The one-pass reader against the line-by-line one it stands before,
+    /// over whole captures: plain rows, rows with times, and every damage a
+    /// byte can do to one -- a value changed, a byte dropped, doubled or
+    /// replaced, a file cut anywhere.
+    #[test]
+    fn the_one_pass_reader_reads_what_the_line_reader_does() {
+        type Lines = (Vec<Sample>, usize);
+        fn by_lines(bytes: &[u8]) -> Option<Lines> {
+            let (mut samples, mut rejected) = (Vec::new(), 0);
+            for raw in bytes.split(|&b| b == b'\n') {
+                let line = core::str::from_utf8(raw).ok()?.trim();
+                if line.is_empty() {
+                    continue;
+                }
+                let Some((rssi, iq, n, t)) = row(line) else {
+                    rejected += 1;
+                    continue;
+                };
+                let at = match t {
+                    Some(secs) => Micros((secs * 1e6).round() as u64),
+                    None => Micros(20_000 * samples.len() as u64),
+                };
+                samples.push(Sample::from_iq(at, rssi, 0, 3, &iq[..n]).unwrap());
+            }
+            Some((samples, rejected))
+        }
+        let mut seed = 0x1234_5678_9ABC_DEF1_u64;
+        let mut next = |m: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % m
+        };
+        let (mut read, mut plain, mut refused) = (0, 0, 0);
+        for _ in 0..4000 {
+            let mut text = String::new();
+            for _ in 0..1 + next(3) {
+                let n = [128, 128, 128, 104, 4, 2, 1, 0, 130][next(9) as usize];
+                text.push_str(&format!("CSI_DATA,{},{n}", next(256) as i64 - 128));
+                let wide = 1 + next(300);
+                for _ in 0..n {
+                    text.push_str(&format!(",{}", (next(wide) as i64 - wide as i64 / 2)));
+                }
+                match next(6) {
+                    0 => text.push_str(&format!(",{}.{:03}", next(60), next(1000))),
+                    1 => text.push_str(&format!(",{}", f64::from_bits(next(u64::MAX)))),
+                    2 => text.push_str(&format!(",{}", next(1000))),
+                    _ => {}
+                }
+                text.push_str(["\n", "\r\n", "\n\n", ""][next(4) as usize]);
+            }
+            let mut bytes = text.into_bytes();
+            for _ in 0..next(3) {
+                if bytes.is_empty() {
+                    break;
+                }
+                let at = next(bytes.len() as u64) as usize;
+                let with = b"0123456789-+,. \r\n\tx\xff"[next(20) as usize];
+                match next(5) {
+                    0 => bytes[at] = with,
+                    1 => bytes.insert(at, with),
+                    2 => {
+                        bytes.remove(at);
+                    }
+                    3 => bytes.insert(at, bytes[at]),
+                    _ => bytes.truncate(at.max(1)),
+                }
+            }
+            plain += usize::from(plain_row(&bytes).is_some());
+            let got = parse_bytes("x", &bytes, 3, 20_000).ok();
+            let want = by_lines(&bytes);
+            read += want.as_ref().map_or(0, |w| w.0.len());
+            refused += want.as_ref().map_or(1, |w| w.1);
+            assert_eq!(
+                got.map(|c| (c.samples, c.rejected)),
+                want,
+                "{:?}",
+                String::from_utf8_lossy(&bytes)
+            );
+        }
+        assert!(
+            plain > 800 && read > 1500 && refused > 500,
+            "{plain} {read} {refused}"
+        );
     }
 
     /// V10's oracle: the `memchr` line walk yields exactly `split`'s
