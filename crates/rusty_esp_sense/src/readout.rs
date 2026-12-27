@@ -441,6 +441,10 @@ fn cholesky_factor_with(a: &mut [f64], d: usize, pack: &mut Vec<[f64; PANEL]>) -
         if !factor_panel(a, d, j0, j1) {
             return false;
         }
+        // The rows below the panel; there are none below a short one.
+        if j1 < d {
+            finish_rows(a, d, j0);
+        }
         j0 = j1;
     }
     true
@@ -478,7 +482,73 @@ fn subtract(acc: &mut [f64; PANEL], x: f64, t: &[f64; PANEL]) {
     }
 }
 
-/// Finish columns `from..to`: subtract the products over columns
+/// Rows worked on together below a panel.
+const ROWS: usize = 8;
+
+/// The rows below the finished panel at `j0`, their products over every
+/// earlier column already subtracted, turned into `L`: for each entry the
+/// products over the panel's own columns in order, then the division, as
+/// [`factor_panel`] does inside the panel. Eight rows at once, copied out so
+/// that a column's eight entries lie side by side; an entry never reads
+/// another row, so the lanes are independent.
+#[inline(never)]
+fn finish_rows(a: &mut [f64], d: usize, j0: usize) {
+    let (done, below) = a.split_at_mut((j0 + PANEL) * d);
+    let mut lower = [[0f64; PANEL]; PANEL];
+    for (l, row) in lower.iter_mut().zip(done[j0 * d..].chunks_exact(d)) {
+        l.copy_from_slice(&row[j0..j0 + PANEL]);
+    }
+    for (rows, i) in below.chunks_mut(ROWS * d).zip((j0 + PANEL..).step_by(ROWS)) {
+        // tile[j][r] = row r's entry in the panel's column j. Fewer than
+        // eight rows leave lanes of zeros, which are not written back.
+        let mut tile = [[0f64; ROWS]; PANEL];
+        for (r, row) in rows.chunks_exact(d).enumerate() {
+            let row: &[f64] = &row[j0..j0 + PANEL];
+            for (t, &v) in tile.iter_mut().zip(row) {
+                t[r] = v;
+            }
+        }
+        substitute(&mut tile, &lower);
+        for (r, row) in rows.chunks_exact_mut(d).enumerate() {
+            let row = &mut row[j0..j0 + PANEL];
+            for (t, v) in tile.iter().zip(row) {
+                *v = t[r];
+            }
+        }
+        // Lᵀ in the upper triangle, the panel's rows; the last few columns
+        // when fewer than eight are left.
+        for (t, row) in tile.iter().zip(done[j0 * d..].chunks_exact_mut(d)) {
+            match row[i..].first_chunk_mut() {
+                Some(up) => *up = *t,
+                None => {
+                    for (up, &v) in row[i..].iter_mut().zip(t) {
+                        *up = v;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// `tile[j] = (tile[j] - Σ_{p < j} tile[p] · lower[j][p]) / lower[j][j]`, in
+/// order, for each `j` in turn and in every lane.
+#[inline(never)]
+fn substitute(tile: &mut [[f64; ROWS]; PANEL], lower: &[[f64; PANEL]; PANEL]) {
+    for (j, l) in lower.iter().enumerate() {
+        let (done, rest) = tile.split_at_mut(j);
+        let mut s = rest[0];
+        for (x, &y) in done.iter().zip(l) {
+            for (s, &x) in s.iter_mut().zip(x) {
+                *s -= x * y;
+            }
+        }
+        for (t, s) in rest[0].iter_mut().zip(s) {
+            *t = s / l[j];
+        }
+    }
+}
+
+/// Finish rows and columns `from..to`: subtract the products over columns
 /// `from..j` (everything before `from` was subtracted already, in order),
 /// then take the root and divide. With `from = 0, to = d` this is the whole
 /// unblocked factor.
@@ -500,7 +570,7 @@ fn factor_panel(a: &mut [f64], d: usize, from: usize, to: usize) -> bool {
         // its own row's order exactly as below, sharing each load of row j.
         // Vertical, not reassociated -- bit for bit the one-row loop.
         let mut i = j + 1;
-        while i + 4 <= d {
+        while i + 4 <= to {
             let s = {
                 let rj = &a[j * d + from..j * d + j];
                 let r0 = &a[i * d + from..i * d + j];
@@ -529,7 +599,7 @@ fn factor_panel(a: &mut [f64], d: usize, from: usize, to: usize) -> bool {
             }
             i += 4;
         }
-        for i in i..d {
+        for i in i..to {
             // Both rows' prefixes as slices, zipped: the same order, no
             // bounds check per trip; the write waits until they are done.
             let s = {
@@ -692,7 +762,16 @@ mod tests {
                 }
                 a0[i * d + i] += d as f64 * 0.6 + 1.0;
             }
-            for k in 1..=3 {
+            // Features that never fire leave whole rows and columns of signed
+            // zeros under the ridge.
+            let mut dead = a0.clone();
+            for i in (0..d).filter(|i| i % 5 == 3) {
+                for j in (0..d).filter(|&j| j != i) {
+                    dead[i * d + j] = if j % 2 == 0 { 0.0 } else { -0.0 };
+                    dead[j * d + i] = dead[i * d + j];
+                }
+            }
+            for (k, a0) in [(1, &a0), (2, &a0), (3, &a0), (2, &dead)] {
                 let b: Vec<f64> = (0..d * k)
                     .map(|i| ((i * 31) % 17) as f64 - 8.0 + i as f64 / 7.0)
                     .collect();
