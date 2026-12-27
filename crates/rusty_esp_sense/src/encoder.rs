@@ -70,7 +70,7 @@ fn normal(u: f64, v: f64) -> f64 {
 }
 
 /// How far, before `scale`, [`near_normal`] can be from [`normal`]. Its
-/// series stop 4.4e-14 (the sine) and 1.1e-14 (the logarithm) short, the
+/// polynomials err by 5.0e-14 (the sine) and 6.1e-15 (the logarithm), the
 /// radius is under 8.7, and both sides' rounding is a few 1e-15.
 const MARGIN: f64 = 1e-12;
 
@@ -97,7 +97,9 @@ fn normals_near(pairs: &[[f64; BATCH]; 2], scale: f64, out: &mut [[f32; BATCH]; 
 #[inline(always)]
 fn near_normal(u: f64, v: f64) -> f64 {
     // ln u = e ln 2 + ln m, m in [sqrt(1/2), sqrt 2), as 2 atanh of
-    // s = (m - 1) / (m + 1), |s| < 0.172: its series through s^15.
+    // s = (m - 1) / (m + 1), |s| < 0.172: s + s^3 times the polynomial in s^2
+    // that errs least over that range, not the series cut short, which needs
+    // two more terms.
     const SQRT_HALF: u64 = 0x3FE6_A09E_667F_3BCD;
     const EXPONENT: u64 = 0xFFF0_0000_0000_0000;
     const TWO_52: f64 = 4_503_599_627_370_496.0;
@@ -108,26 +110,23 @@ fn near_normal(u: f64, v: f64) -> f64 {
     let e = f64::from_bits((t.wrapping_add(64 << 52) >> 52) | TWO_52.to_bits()) - (TWO_52 + 64.0);
     let s = (m - 1.0) / (m + 1.0);
     let z = s * s;
-    let series = 1.0 / 15.0;
-    let series = series * z + 1.0 / 13.0;
-    let series = series * z + 1.0 / 11.0;
-    let series = series * z + 1.0 / 9.0;
-    let series = series * z + 1.0 / 7.0;
-    let series = series * z + 1.0 / 5.0;
-    let series = series * z + 1.0 / 3.0;
+    let series = 0.098_329_224_732_569_22;
+    let series = series * z + 0.110_849_763_489_732_56;
+    let series = series * z + 0.142_861_383_970_292;
+    let series = series * z + 0.199_999_968_909_540_22;
+    let series = series * z + 0.333_333_333_412_537_5;
     let ln = e * core::f64::consts::LN_2 + 2.0 * (s + s * z * series);
     // cos(2 pi v) = -sin(2 pi (1/4 - |v - 1/2|)): an angle within a quarter
-    // turn of zero, its sine by Taylor's series through the 17th power.
+    // turn of zero, its sine by the same kind of polynomial (Taylor's series
+    // needs two more terms).
     let a = core::f64::consts::TAU * (0.25 - (v - 0.5).abs());
     let z = a * a;
-    let series = 1.0 / 355_687_428_096_000.0;
-    let series = series * z - 1.0 / 1_307_674_368_000.0;
-    let series = series * z + 1.0 / 6_227_020_800.0;
-    let series = series * z - 1.0 / 39_916_800.0;
-    let series = series * z + 1.0 / 362_880.0;
-    let series = series * z - 1.0 / 5_040.0;
-    let series = series * z + 1.0 / 120.0;
-    let series = series * z - 1.0 / 6.0;
+    let series = 1.538_743_242_158_451_3e-10;
+    let series = series * z - 2.502_846_228_637_568_8e-8;
+    let series = series * z + 2.755_690_145_198_158e-6;
+    let series = series * z - 1.984_126_601_088_496_6e-4;
+    let series = series * z + 8.333_333_316_517_942e-3;
+    let series = series * z - 0.166_666_666_664_023_2;
     let sin = a + a * z * series;
     -(-2.0 * ln).sqrt() * sin
 }
