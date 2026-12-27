@@ -27,12 +27,13 @@
 //! Stages. REM, light and deep sleep need polysomnography to label and to
 //! validate; there is none, so there are none.
 
+use crate::breathing::Breathing;
 use crate::detector::Detector;
 use crate::prof::{self, Counter, Stage};
 use rusty_esp_signal_core::esp_core::Micros;
 use rusty_esp_signal_core::radar::csi::Config as DetectorConfig;
 use rusty_esp_signal_core::radar::csi_stream::Sample;
-use rusty_esp_signal_core::radar::vitals::{VitalsConfig, VitalsEstimator};
+use rusty_esp_signal_core::radar::vitals::VitalsConfig;
 
 /// Cole-Kripke's relative weights for epochs t-4 … t+2.
 const WEIGHTS: [f64; 7] = [106.0, 54.0, 58.0, 76.0, 230.0, 74.0, 67.0];
@@ -146,7 +147,7 @@ where
 pub struct EpochBuilder {
     cfg: NightConfig,
     det: Detector,
-    vit: Box<VitalsEstimator<200>>,
+    vit: Box<Breathing>,
     out: Vec<Epoch>,
     start: Option<Micros>,
     frames: usize,
@@ -162,7 +163,7 @@ impl EpochBuilder {
         EpochBuilder {
             cfg: *cfg,
             det: Detector::new(DetectorConfig::normalised_default()),
-            vit: Box::new(VitalsEstimator::new(VitalsConfig::breathing(cfg.frame_hz))),
+            vit: Box::new(Breathing::new(VitalsConfig::breathing(cfg.frame_hz))),
             out: Vec::new(),
             start: None,
             frames: 0,
@@ -187,7 +188,7 @@ impl EpochBuilder {
             return;
         };
         self.det.push(&norm, at);
-        if let Some(v) = self.vit.push(&norm, at) {
+        if let Some(v) = self.vit.push(&norm) {
             if v.accepted {
                 self.breath = Some((v.bpm_x10, v.confidence));
             }
