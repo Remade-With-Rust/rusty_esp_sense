@@ -19,11 +19,45 @@ use rusty_esp_signal_core::radar::csi_stream::{MAX_IQ, Sample, layout_of};
 /// `Sample::features` refuses it: `features().ok()` then `normalised()`.
 #[must_use]
 pub(crate) fn normalised(s: &Sample) -> Option<Features> {
-    Some(amplitudes(s)?.normalised())
+    let f = amplitudes(s)?;
+    // At most 64 * 724; past the count every amplitude is zero.
+    let total: u32 = f.amplitude.iter().map(|&a| u32::from(a)).sum();
+    if total == 0 {
+        // As `Features::normalised`: a silent frame is left as it is.
+        return Some(f);
+    }
+    let mut out = Features {
+        amplitude: [0; MAX_SUBCARRIERS],
+        ..f
+    };
+    shares(
+        &f.amplitude,
+        f64::from(1024 * u32::from(f.count)) / f64::from(total),
+        &mut out.amplitude,
+    );
+    Some(out)
+}
+
+/// `(a * 1024 * n / total).min(65 535)` in integers, for `scale` =
+/// `1024 * n / total`.
+///
+/// The exact quotient is an integer or at least `1 / total` -- 1 / 46 336 or
+/// more -- below the next one, and `a * scale` is within 1e-10 of it. Adding
+/// 2^26 rounds to a multiple of 2^-26, so the bits above the fraction are the
+/// floor, and the low sixteen of those are the value.
+#[inline(never)]
+fn shares(from: &[u16; MAX_SUBCARRIERS], scale: f64, to: &mut [u16; MAX_SUBCARRIERS]) {
+    const TWO_26: f64 = 67_108_864.0;
+    for (q, &a) in to.iter_mut().zip(from) {
+        let share = f64::from(a) * scale;
+        let share = if share < 65_535.0 { share } else { 65_535.0 };
+        *q = ((share + TWO_26).to_bits() >> 26) as u16;
+    }
 }
 
 /// `Sample::features`' amplitudes and count. The frame's mean and variance
-/// are left zero: `Features::normalised` replaces both without reading them.
+/// are left zero, here and in [`normalised`]: the window, the detector and
+/// the breathing estimator read neither.
 fn amplitudes(s: &Sample) -> Option<Features> {
     let layout = layout_of(s.layout)?;
     if s.iq().len() < 2 * layout.entries || layout.count() > MAX_SUBCARRIERS {
