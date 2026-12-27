@@ -455,12 +455,27 @@ fn update_row(row: &mut [f64], j0: usize, jn: usize, pack: &[[f64; PANEL]]) {
     let (prefix, panel) = row.split_at_mut(j0);
     let mut acc = [0f64; PANEL];
     acc[..jn].copy_from_slice(&panel[..jn]);
-    for (&xp, t) in prefix.iter().zip(pack) {
-        for (s, &y) in acc.iter_mut().zip(t) {
-            *s -= xp * y;
+    // Four earlier columns a trip, still one after another: the loop's own
+    // counting is paid once for the four.
+    let (fours, packs) = (prefix.chunks_exact(4), pack.chunks_exact(4));
+    let rest = fours.remainder().iter().zip(packs.remainder());
+    for (xs, ts) in fours.zip(packs) {
+        for (&xp, t) in xs.iter().zip(ts) {
+            subtract(&mut acc, xp, t);
         }
     }
+    for (&xp, t) in rest {
+        subtract(&mut acc, xp, t);
+    }
     panel[..jn].copy_from_slice(&acc[..jn]);
+}
+
+/// `acc[jj] -= x · t[jj]`, sixteen lanes.
+#[inline(always)]
+fn subtract(acc: &mut [f64; PANEL], x: f64, t: &[f64; PANEL]) {
+    for (s, &y) in acc.iter_mut().zip(t) {
+        *s -= x * y;
+    }
 }
 
 /// Finish columns `from..to`: subtract the products over columns
