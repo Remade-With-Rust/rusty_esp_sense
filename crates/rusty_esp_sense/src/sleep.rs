@@ -237,7 +237,20 @@ fn close(
     }
 }
 
-/// Score epochs.
+/// How many epochs `b` began after `a` (before it, when negative), by their
+/// own times: beside a gap in the recording the next in the list is not the
+/// next in the night. Huge when they are too far apart to say.
+fn apart(a: &Epoch, b: &Epoch, cfg: &NightConfig) -> i64 {
+    let epochs = |d: u64| i64::try_from(d / cfg.epoch.0.max(1)).unwrap_or(i64::MAX);
+    if b.start.0 >= a.start.0 {
+        epochs(b.start.0 - a.start.0)
+    } else {
+        -epochs(a.start.0 - b.start.0)
+    }
+}
+
+/// Score epochs. The epochs around one are those within so many minutes of
+/// it: what was recorded on the far side of a gap says nothing about it.
 ///
 /// Awake when the weighted motion is at or above `sleep_below`; otherwise
 /// asleep when breathing was accepted within `breath_reach` epochs either
@@ -252,10 +265,10 @@ pub fn score(epochs: &[Epoch], cfg: &NightConfig) -> Vec<State> {
         .map(|t| {
             let mut acc = 0.0;
             let mut w = 0.0;
-            for (i, &wt) in WEIGHTS.iter().enumerate() {
-                let k = t as isize + i as isize - 4;
-                if k >= 0 && (k as usize) < n {
-                    acc += wt * epochs[k as usize].motion;
+            for e in &epochs[t.saturating_sub(4)..(t + 3).min(n)] {
+                let i = apart(&epochs[t], e, cfg).saturating_add(4);
+                if let Some(&wt) = usize::try_from(i).ok().and_then(|i| WEIGHTS.get(i)) {
+                    acc += wt * e.motion;
                     w += wt;
                 }
             }
@@ -265,7 +278,10 @@ pub fn score(epochs: &[Epoch], cfg: &NightConfig) -> Vec<State> {
             }
             let lo = t.saturating_sub(cfg.breath_reach);
             let hi = (t + cfg.breath_reach).min(n.saturating_sub(1));
-            if (lo..=hi).any(|k| epochs[k].breathing_bpm_x10.is_some()) {
+            if (lo..=hi).any(|k| {
+                epochs[k].breathing_bpm_x10.is_some()
+                    && apart(&epochs[t], &epochs[k], cfg).unsigned_abs() <= cfg.breath_reach as u64
+            }) {
                 State::Asleep
             } else {
                 State::Empty
@@ -279,16 +295,19 @@ pub fn score(epochs: &[Epoch], cfg: &NightConfig) -> Vec<State> {
 pub struct Summary {
     /// Epochs scored.
     pub epochs: usize,
-    /// Minutes from the first occupied epoch to the last.
+    /// Minutes from the first occupied epoch to the last, by the clock.
     pub in_room_min: f64,
+    /// Of those, the minutes nothing was recorded: what the figures below
+    /// say nothing about.
+    pub unrecorded_min: f64,
     /// Minutes asleep.
     pub asleep_min: f64,
     /// Minutes from the first occupied epoch to the first of three asleep
-    /// in a row; `None` if that never happened.
+    /// in a row, by the clock; `None` if that never happened.
     pub onset_min: Option<f64>,
     /// Minutes awake after sleep began, while in the room.
     pub awake_after_onset_min: f64,
-    /// Asleep ÷ in the room.
+    /// Asleep ÷ in the room and recorded.
     pub efficiency: f64,
     /// Times asleep turned to awake.
     pub awakenings: usize,
@@ -309,6 +328,7 @@ pub fn summarise(epochs: &[Epoch], states: &[State], cfg: &NightConfig) -> Summa
             return Summary {
                 epochs: states.len(),
                 in_room_min: 0.0,
+                unrecorded_min: 0.0,
                 asleep_min: 0.0,
                 onset_min: None,
                 awake_after_onset_min: 0.0,
@@ -319,9 +339,13 @@ pub fn summarise(epochs: &[Epoch], states: &[State], cfg: &NightConfig) -> Summa
         }
     };
     let span = &states[first..=last];
+    let since_first = |i: usize| apart(&epochs[first], &epochs[i], cfg);
+    let in_room = since_first(last).saturating_add(1);
     let asleep = span.iter().filter(|&&s| s == State::Asleep).count();
-    let onset = (0..span.len().saturating_sub(2))
-        .find(|&i| span[i..i + 3].iter().all(|&s| s == State::Asleep));
+    let onset = (0..span.len().saturating_sub(2)).find(|&i| {
+        span[i..i + 3].iter().all(|&s| s == State::Asleep)
+            && apart(&epochs[first + i], &epochs[first + i + 2], cfg) == 2
+    });
     let waso = onset.map_or(0, |o| {
         span[o..].iter().filter(|&&s| s == State::Awake).count()
     });
@@ -336,9 +360,10 @@ pub fn summarise(epochs: &[Epoch], states: &[State], cfg: &NightConfig) -> Summa
     rates.sort_by(f64::total_cmp);
     Summary {
         epochs: states.len(),
-        in_room_min: span.len() as f64 * min,
+        in_room_min: in_room as f64 * min,
+        unrecorded_min: in_room.saturating_sub(span.len() as i64) as f64 * min,
         asleep_min: asleep as f64 * min,
-        onset_min: onset.map(|o| o as f64 * min),
+        onset_min: onset.map(|o| since_first(first + o) as f64 * min),
         awake_after_onset_min: waso as f64 * min,
         efficiency: asleep as f64 / span.len() as f64,
         awakenings,
@@ -359,9 +384,54 @@ mod tests {
         }
     }
 
+    /// Epochs one after another, the first at `from` epochs into the night.
+    fn on_the_clock(mut night: Vec<Epoch>, from: u64) -> Vec<Epoch> {
+        for (i, e) in night.iter_mut().enumerate() {
+            e.start = Micros((from + i as u64) * NightConfig::DEFAULT.epoch.0);
+        }
+        night
+    }
+
+    /// Two hours asleep, an hour the recorder was off, an hour asleep.
+    #[test]
+    fn a_gap_counts_as_time_in_the_room_but_not_as_sleep() {
+        let cfg = NightConfig::DEFAULT;
+        let mut night = on_the_clock(vec![e(0.3, None); 6], 0);
+        night.extend(on_the_clock(vec![e(0.0, Some(140)); 240], 6));
+        night.extend(on_the_clock(vec![e(0.0, Some(140)); 120], 6 + 240 + 120));
+        let s = score(&night, &cfg);
+        let sum = summarise(&night, &s, &cfg);
+        assert_eq!(sum.in_room_min, 3.0 + 240.0);
+        assert_eq!(sum.unrecorded_min, 60.0);
+        assert!(sum.asleep_min <= 180.0 && sum.asleep_min > 175.0, "{sum:?}");
+        assert_eq!(sum.efficiency, sum.asleep_min / 183.0);
+        // the same night with nothing missing says the same of what it has
+        let whole = summarise(&on_the_clock(night, 0), &s, &cfg);
+        assert_eq!((whole.in_room_min, whole.unrecorded_min), (183.0, 0.0));
+        assert_eq!(whole.efficiency, sum.efficiency);
+        assert_eq!(whole.onset_min, sum.onset_min);
+    }
+
+    /// Somebody breathed and moved before the gap; the room is empty after it.
+    #[test]
+    fn nothing_reaches_across_a_gap() {
+        let cfg = NightConfig::DEFAULT;
+        let mut night = on_the_clock(vec![e(0.0, Some(140)); 10], 0);
+        night.extend(on_the_clock(vec![e(0.4, Some(140)); 1], 10));
+        night.extend(on_the_clock(vec![e(0.0, None); 10], 500));
+        let s = score(&night, &cfg);
+        assert!(s[11..].iter().all(|&x| x == State::Empty), "{s:?}");
+        // two asleep before a gap and one after are not three in a row
+        let mut night = on_the_clock(vec![e(0.0, Some(140)); 2], 0);
+        night.extend(on_the_clock(vec![e(0.0, Some(140)); 2], 500));
+        let s = score(&night, &cfg);
+        assert_eq!(s, [State::Asleep; 4]);
+        assert_eq!(summarise(&night, &s, &cfg).onset_min, None);
+    }
+
     #[test]
     fn an_empty_bed_is_empty_not_asleep() {
-        let night = vec![e(0.0, None); 20];
+        let night = on_the_clock(vec![e(0.0, None); 20], 0);
         let s = score(&night, &NightConfig::DEFAULT);
         assert!(s.iter().all(|&x| x == State::Empty), "{s:?}");
         let sum = summarise(&night, &s, &NightConfig::DEFAULT);
@@ -375,6 +445,7 @@ mod tests {
         night.extend(vec![e(0.0, Some(140)); 20]);
         night.extend(vec![e(0.25, None); 2]);
         night.extend(vec![e(0.0, Some(150)); 10]);
+        let night = on_the_clock(night, 0);
         let cfg = NightConfig::DEFAULT;
         let s = score(&night, &cfg);
         assert_eq!(s[0], State::Awake);
@@ -414,6 +485,7 @@ mod tests {
         let night: Vec<Epoch> = (0..12)
             .map(|i| e(if i % 4 == 0 { 0.004 } else { 0.0 }, None))
             .collect();
+        let night = on_the_clock(night, 0);
         let s = score(&night, &NightConfig::DEFAULT);
         assert!(s.iter().all(|&x| x == State::Empty), "{s:?}");
     }
@@ -424,6 +496,7 @@ mod tests {
         let mut night = vec![e(0.0, Some(140)); 5];
         night.push(e(0.0, None));
         night.extend(vec![e(0.0, Some(140)); 5]);
+        let night = on_the_clock(night, 0);
         let s = score(&night, &NightConfig::DEFAULT);
         assert!(!s.contains(&State::Empty), "{s:?}");
     }
