@@ -18,10 +18,10 @@ pub(crate) fn with_values<D: WithDType, T>(
 ) -> crate::Result<T> {
     if t.dtype() == D::DTYPE {
         let (storage, layout) = t.storage_and_layout();
-        if let (Storage::Cpu(cpu), Some((start, end))) = (&*storage, layout.contiguous_offsets()) {
-            if let Some(values) = cpu.as_slice::<D>().ok().and_then(|v| v.get(start..end)) {
-                return Ok(f(values));
-            }
+        if let (Storage::Cpu(cpu), Some((start, end))) = (&*storage, layout.contiguous_offsets())
+            && let Some(values) = cpu.as_slice::<D>().ok().and_then(|v| v.get(start..end))
+        {
+            return Ok(f(values));
         }
     }
     let v: Vec<D> = t.to_dtype(D::DTYPE)?.flatten_all()?.to_vec1()?;

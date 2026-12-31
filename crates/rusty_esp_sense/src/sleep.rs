@@ -194,10 +194,10 @@ impl EpochBuilder {
             return;
         };
         self.det.push(&norm, at);
-        if let Some(v) = self.vit.push(&norm) {
-            if v.accepted {
-                self.breath = Some((v.bpm_x10, v.confidence));
-            }
+        if let Some(v) = self.vit.push(&norm)
+            && v.accepted
+        {
+            self.breath = Some((v.bpm_x10, v.confidence));
         }
         if self.det.warm() {
             self.frames += 1;

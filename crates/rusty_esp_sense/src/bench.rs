@@ -340,12 +340,12 @@ fn prepare(c: &Capture, cfg: WindowConfig, b: &mut WindowBuilder) -> (Flat, Vec<
     let mut seen = 0usize;
     for s in &c.samples {
         let norm = crate::chip::normalised(s);
-        if data.capacity() == 0 {
-            if let Some(f) = &norm {
-                // The width is known from the first frame: every window of
-                // the capture fits in one buffer, sized once.
-                data.reserve_exact(most * cfg.width(f.amplitudes().len()));
-            }
+        if data.capacity() == 0
+            && let Some(f) = &norm
+        {
+            // The width is known from the first frame: every window of
+            // the capture fits in one buffer, sized once.
+            data.reserve_exact(most * cfg.width(f.amplitudes().len()));
         }
         if b.push_into(norm.as_ref(), &mut data) {
             count += 1;
@@ -353,7 +353,7 @@ fn prepare(c: &Capture, cfg: WindowConfig, b: &mut WindowBuilder) -> (Flat, Vec<
         if let Some(f) = &norm {
             let present = det.push(f, Micros(s.at.0));
             seen += 1;
-            if seen % frames == 0 {
+            if seen.is_multiple_of(frames) {
                 calls.push(present);
             }
         }

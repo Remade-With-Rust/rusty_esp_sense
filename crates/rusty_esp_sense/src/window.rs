@@ -241,10 +241,10 @@ pub fn windows_flat(samples: &[Sample], cfg: WindowConfig) -> FlatWindows {
     let mut count = 0usize;
     for s in samples {
         let norm = crate::chip::normalised(s);
-        if data.capacity() == 0 {
-            if let Some(f) = &norm {
-                data.reserve_exact(most * cfg.width(f.amplitudes().len()));
-            }
+        if data.capacity() == 0
+            && let Some(f) = &norm
+        {
+            data.reserve_exact(most * cfg.width(f.amplitudes().len()));
         }
         if b.push_into(norm.as_ref(), &mut data) {
             count += 1;
