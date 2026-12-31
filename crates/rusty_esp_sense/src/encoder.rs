@@ -31,11 +31,104 @@ impl SplitMix64 {
         ((self.next_u64() >> 11) as f64 + 0.5) / (1u64 << 53) as f64
     }
 
-    /// Standard normal (Box-Muller, one of the pair).
-    fn normal(&mut self) -> f64 {
-        let (u, v) = (self.unit(), self.unit());
-        (-2.0 * u.ln()).sqrt() * (core::f64::consts::TAU * v).cos()
+    /// `n` weights: standard normals (Box-Muller, one of each pair) times
+    /// `scale`, in f32.
+    fn weights(&mut self, n: usize, scale: f64) -> Vec<f32> {
+        let mut w = Vec::with_capacity(n);
+        let mut pairs = [[0f64; BATCH]; 2];
+        let mut near = [[0f32; BATCH]; 2];
+        while w.len() < n {
+            let take = (n - w.len()).min(BATCH);
+            let [us, vs] = &mut pairs;
+            for (u, v) in us.iter_mut().zip(vs).take(take) {
+                (*u, *v) = (self.unit(), self.unit());
+            }
+            // Both ends of an interval the exact weight is inside: where they
+            // round to the same f32, so does the weight.
+            let undecided = normals_near(&pairs, scale, &mut near);
+            let at = w.len();
+            w.extend_from_slice(&near[0][..take]);
+            if undecided {
+                for (k, w) in w[at..].iter_mut().enumerate() {
+                    if near[0][k].to_bits() != near[1][k].to_bits() {
+                        *w = (normal(pairs[0][k], pairs[1][k]) * scale) as f32;
+                    }
+                }
+            }
+        }
+        w
     }
+}
+
+/// Weights worked on together.
+const BATCH: usize = 64;
+
+/// A standard normal from two uniforms: the definition every weight is held
+/// to, on this platform's `ln` and `cos`.
+fn normal(u: f64, v: f64) -> f64 {
+    (-2.0 * u.ln()).sqrt() * (core::f64::consts::TAU * v).cos()
+}
+
+/// How far, before `scale`, [`near_normal`] can be from [`normal`]. Its
+/// polynomials err by 5.0e-14 (the sine) and 6.1e-15 (the logarithm), the
+/// radius is under 8.7, and both sides' rounding is a few 1e-15.
+const MARGIN: f64 = 1e-12;
+
+/// `out[0]` and `out[1]`: each weight less and more than [`MARGIN`], rounded
+/// to f32. Whether any pair differs.
+#[inline(never)]
+fn normals_near(pairs: &[[f64; BATCH]; 2], scale: f64, out: &mut [[f32; BATCH]; 2]) -> bool {
+    let margin = MARGIN * scale;
+    let [us, vs] = pairs;
+    let [low, high] = out;
+    let mut differ = 0u32;
+    for (((&u, &v), lo), hi) in us.iter().zip(vs).zip(low).zip(high) {
+        let x = near_normal(u, v) * scale;
+        *lo = (x - margin) as f32;
+        *hi = (x + margin) as f32;
+        differ |= lo.to_bits() ^ hi.to_bits();
+    }
+    differ != 0
+}
+
+/// [`normal`] to within [`MARGIN`], from arithmetic the compiler can do two
+/// or more lanes at a time; `ln` and `cos` are calls into the platform's
+/// library, one value each.
+#[inline(always)]
+fn near_normal(u: f64, v: f64) -> f64 {
+    // ln u = e ln 2 + ln m, m in [sqrt(1/2), sqrt 2), as 2 atanh of
+    // s = (m - 1) / (m + 1), |s| < 0.172: s + s^3 times the polynomial in s^2
+    // that errs least over that range, not the series cut short, which needs
+    // two more terms.
+    const SQRT_HALF: u64 = 0x3FE6_A09E_667F_3BCD;
+    const EXPONENT: u64 = 0xFFF0_0000_0000_0000;
+    const TWO_52: f64 = 4_503_599_627_370_496.0;
+    let t = u.to_bits().wrapping_sub(SQRT_HALF);
+    let m = f64::from_bits(u.to_bits().wrapping_sub(t & EXPONENT));
+    // `t`'s exponent field is e, -54 or more: made
+    // positive to shift, and read as a float by its place in 2^52's mantissa.
+    let e = f64::from_bits((t.wrapping_add(64 << 52) >> 52) | TWO_52.to_bits()) - (TWO_52 + 64.0);
+    let s = (m - 1.0) / (m + 1.0);
+    let z = s * s;
+    let series = 0.098_329_224_732_569_22;
+    let series = series * z + 0.110_849_763_489_732_56;
+    let series = series * z + 0.142_861_383_970_292;
+    let series = series * z + 0.199_999_968_909_540_22;
+    let series = series * z + 0.333_333_333_412_537_5;
+    let ln = e * core::f64::consts::LN_2 + 2.0 * (s + s * z * series);
+    // cos(2 pi v) = -sin(2 pi (1/4 - |v - 1/2|)): an angle within a quarter
+    // turn of zero, its sine by the same kind of polynomial (Taylor's series
+    // needs two more terms).
+    let a = core::f64::consts::TAU * (0.25 - (v - 0.5).abs());
+    let z = a * a;
+    let series = 1.538_743_242_158_451_3e-10;
+    let series = series * z - 2.502_846_228_637_568_8e-8;
+    let series = series * z + 2.755_690_145_198_158e-6;
+    let series = series * z - 1.984_126_601_088_496_6e-4;
+    let series = series * z + 8.333_333_316_517_942e-3;
+    let series = series * z - 0.166_666_666_664_023_2;
+    let sin = a + a * z * series;
+    -(-2.0 * ln).sqrt() * sin
 }
 
 /// The encoder.
@@ -62,9 +155,7 @@ impl RandomFeatures {
         prof::add(Counter::RandomValues, (input * output + output) as u64);
         let mut g = SplitMix64(seed);
         let scale = 1.0 / (input.max(1) as f64).sqrt();
-        let w: Vec<f32> = (0..input * output)
-            .map(|_| (g.normal() * scale) as f32)
-            .collect();
+        let w = g.weights(input * output, scale);
         let b: Vec<f32> = (0..output).map(|_| (g.unit() * 2.0 - 1.0) as f32).collect();
         Ok(RandomFeatures {
             seed,
@@ -129,6 +220,63 @@ mod tests {
         // The generator's first output is pinned: a change to it would
         // change every saved model's meaning.
         assert_eq!(SplitMix64(0).next_u64(), 0xE220_A839_7B1D_CDAF);
+    }
+
+    /// Every weight is, bit for bit, the one the platform's `ln` and `cos`
+    /// give: over several seeds and scales, batch remainders included, and
+    /// the approximation stays well inside the margin that decides when to
+    /// ask them.
+    #[test]
+    fn weights_are_the_definitions_bit_for_bit() {
+        for (seed, n, scale) in [
+            (0x4A_414E_5553, 1024 * 56, 1.0 / 56f64.sqrt()),
+            (0x4A_414E_5553, 200_000, 1.0 / 2800f64.sqrt()),
+            (1, 64, 1.0),
+            (2, 65, 1.0),
+            (3, 1, 0.5),
+            (4, 0, 0.5),
+            (5, 1_000_003, 1.0),
+        ] {
+            let (mut a, mut b) = (SplitMix64(seed), SplitMix64(seed));
+            let got = a.weights(n, scale);
+            assert_eq!(got.len(), n);
+            let mut worst = 0f64;
+            for (k, w) in got.iter().enumerate() {
+                let (u, v) = (b.unit(), b.unit());
+                let want = normal(u, v);
+                worst = worst.max((near_normal(u, v) - want).abs());
+                assert_eq!(w.to_bits(), ((want * scale) as f32).to_bits(), "{k}");
+            }
+            assert!(worst < MARGIN / 2.0, "{worst:e}");
+            assert_eq!(a.0, b.0, "the generator is left where it was");
+        }
+    }
+
+    /// The uniforms' extremes, and the angles where the cosine is 0 and 1.
+    #[test]
+    fn the_approximation_holds_at_the_ends_of_the_range() {
+        let tiny = 0.5 / (1u64 << 53) as f64;
+        let half = core::f64::consts::FRAC_1_SQRT_2;
+        let us = [
+            tiny,
+            3.0 * tiny,
+            1e-9,
+            0.25,
+            half,
+            half - 2e-16,
+            0.75,
+            1.0 - tiny,
+            1.0,
+        ];
+        for u in us {
+            for v in [tiny, 0.125, 0.25, 0.25 + tiny, 0.5, 0.75, 1.0 - tiny, 1.0] {
+                let (got, want) = (near_normal(u, v), normal(u, v));
+                assert!(
+                    (got - want).abs() < MARGIN / 2.0,
+                    "{u:e} {v:e}: {got} {want}"
+                );
+            }
+        }
     }
 
     #[test]

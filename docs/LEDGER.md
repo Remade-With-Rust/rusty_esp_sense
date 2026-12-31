@@ -176,3 +176,146 @@ scenario — none of them has a still, breathing person), and any sleep stage.
 
 27 unit tests; clippy `-D warnings` with and without `live`; fmt;
 `cargo deny`.
+
+---
+
+## Instruction counts: fifteen byte-identical wins, three bugs — 2026-12-27
+
+Counted with callgrind (x86-64 baseline, one thread) in the profile this
+workspace ships: `opt-level = 3`, thin LTO, unwinding. Work inside a toggled
+region, an FNV of every output printed beside each count. **No anchor moved at
+any step.** The instruments are the commands themselves over the Cuenca
+captures, plus damaged text, a night in another layout at half the rate with
+minutes missing, and three single stages. These are instructions, not seconds:
+no wall time was taken.
+
+The commit messages quote the same steps from an earlier rig with fat LTO and
+`panic = "abort"`. Both profiles agree on every win; the figures here are the
+ones to use.
+
+| instrument | before | after | |
+|---|---:|---:|---:|
+| `bench-cuenca`, 12 captures | 2,622,905,798 | 2,184,075,911 | **-16.7 %** |
+| `fit`, 4 captures | 702,707,814 | 504,578,823 | **-28.2 %** |
+| `run`, one capture | 63,771,065 | 22,386,158 | **-64.9 %** |
+| parse, two real files | 73,783,740 | 22,253,482 | **-69.8 %** |
+| `bench-fall`, 10 captures | 309,089,802 | 95,143,064 | **-69.2 %** |
+| `night`, 4 captures | 896,377,258 | 191,274,427 | **-78.7 %** |
+| `fit` + classify, raw windows | 1,579,103,304 | 1,039,627,319 | **-34.2 %** |
+| parse, awkward text | 12,406,970 | 10,514,641 | **-15.3 %** |
+| windows only | 30,789,936 | 12,041,091 | **-60.9 %** |
+| encoder generation | 17,119,674 | 7,229,416 | **-57.8 %** |
+| `bench-cuenca --features 0` | 378,584,319 | 126,141,487 | **-66.7 %** |
+| night, 25 Hz, LLTF, gaps | 1,333,750,965 | 279,461,963 | **-79.0 %** |
+
+### By vein
+
+| vein | win | on | instructions | also |
+|---|---|---|---:|---:|
+| Chip arithmetic on a vector unit (`chip.rs`) | square roots | windows only | 30,789,936 → 16,009,013 (-48.0 %) | `run`, one capture: -12.0 % |
+|  | normalisation | windows only | 16,009,013 → 12,041,091 (-24.8 %) | `run`, one capture: -3.4 % |
+| The presence detector (`detector.rs`) | eight subcarriers at a time | `bench-fall`, 10 captures | 211,243,872 → 111,928,994 (-47.0 %) | `bench-cuenca --features 0`: -43.7 % |
+|  | f64 sums, one product | `bench-fall`, 10 captures | 111,928,994 → 95,143,064 (-15.0 %) | `bench-cuenca --features 0`: -13.6 % |
+| Reading a capture (`capture.rs`) | one pass | parse, two real files | 73,783,740 → 36,926,937 (-50.0 %) | `run`, one capture: -32.7 % |
+|  | the time by one exact division | parse, two real files | 36,926,937 → 36,296,486 (-1.7 %) | `run`, one capture: -1.7 % |
+|  | a way out per number length | parse, two real files | 36,296,486 → 22,253,482 (-38.7 %) | `fit`, 4 captures: -5.0 % |
+| The Cholesky factor (`readout.rs`) | four columns a trip | `bench-cuenca`, 12 captures | 2,370,579,317 → 2,238,071,637 (-5.6 %) | `fit`, 4 captures: -6.0 % |
+|  | rows below a panel in lanes | `bench-cuenca`, 12 captures | 2,238,071,637 → 2,190,827,735 (-2.1 %) | `fit`, 4 captures: -2.3 % |
+| Breathing (`breathing.rs`) | 32-bit sums | `night`, 4 captures | 810,801,381 → 400,262,594 (-50.6 %) | night, 25 Hz, LLTF, gaps: -51.7 % |
+|  | ring by subcarrier | `night`, 4 captures | 400,262,594 → 375,812,668 (-6.1 %) | night, 25 Hz, LLTF, gaps: -7.1 % |
+|  | groups the compiler pairs | `night`, 4 captures | 375,812,668 → 199,948,924 (-46.8 %) | night, 25 Hz, LLTF, gaps: -48.8 % |
+|  | only the overlap | `night`, 4 captures | 199,948,924 → 191,227,057 (-4.4 %) | night, 25 Hz, LLTF, gaps: -4.7 % |
+| Encoder weights (`encoder.rs`) | `ln` and `cos` in lanes | encoder generation | 17,119,674 → 7,693,864 (-55.1 %) | `run`, one capture: -22.1 % |
+|  | fitted polynomials | encoder generation | 7,693,864 → 7,229,416 (-6.0 %) | `run`, one capture: -1.4 % |
+
+The principle of each:
+
+- **Chip arithmetic on a vector unit (`chip.rs`)**: an integer root and a division per subcarrier are how a microcontroller does it; correctly rounded float gives the same integers in lanes.
+- **The presence detector (`detector.rs`)**: the same, for the sliding window; state kept in the type it is read in.
+- **Reading a capture (`capture.rs`)**: a plain row is walked once, and anything else goes to the old reader.
+- **The Cholesky factor (`readout.rs`)**: independent rows side by side; loop control paid once for four columns.
+- **Breathing (`breathing.rs`)**: sums no wider than Cauchy–Schwarz allows, over no more pairs than overlap.
+- **Encoder weights (`encoder.rs`)**: libm is asked only where an approximation cannot decide the f32.
+
+The chip's own functions stay the definition: each host twin is held to
+`rusty_esp_signal-core`'s, value for value, in its tests, and the float
+kernels to the old code bit for bit.
+
+### Other optimisation levels
+
+This crate ships at `opt-level = 3`. At `s` and `z` rustc does not vectorise
+loops, and there (fat LTO, abort: the earlier rig):
+
+| instrument | `s` before → after | `z` |
+|---|---:|---:|
+| `bench-cuenca`, 12 captures | 7,475,881,730 → 7,407,769,630 (-0.91 %) | -0.21 % |
+| `fit`, 4 captures | 1,948,840,023 → 1,800,850,220 (-7.6 %) | -4.6 % |
+| `run`, one capture | 79,482,209 → 31,156,872 (-60.8 %) | -49.6 % |
+| parse, two real files | 93,130,555 → 22,793,903 (-75.5 %) | -58.4 % |
+| `bench-fall`, 10 captures | 361,471,668 → 169,677,539 (-53.1 %) | -53.2 % |
+| `night`, 4 captures | 918,779,793 → 911,696,493 (-0.77 %) | +2.1 % |
+| `fit` + classify, raw windows | 2,861,250,767 → 2,442,655,980 (-14.6 %) | -10.5 % |
+| windows only | 40,600,778 → 23,427,587 (-42.3 %) | -42.5 % |
+| encoder generation | 17,351,808 → 9,556,738 (-44.9 %) | -37.0 % |
+
+The two Cholesky steps cost +1.4 % and +0.82 % of `bench-cuenca` at `s`. The first
+breathing step alone is +57 % there; the last one, whose products are written
+four a trip, wins it back and leaves the count at `opt-level = 3` as it was.
+
+A step can also depend on the kind of build. With thin LTO **and**
+`panic = "abort"`, which nothing here uses, the row-time division taken alone
+costs about 3 % on `run`; the next step takes it back.
+
+### Refuted
+
+(Counts from the earlier rig, against the step before.)
+
+- The energy of a series as two 16-bit halves in 32-bit lanes instead of a
+  64-bit sum: **+2.1 %** on the night (229,654,209 → 234,577,498). Dropped.
+- A second form of the row solver under the Cholesky panel: +1.7 % on
+  `bench-cuenca` against the step before it (2,236,182,784 → 2,273,377,934).
+  Replaced by the one above.
+- Products in groups of 16 instead of 32, to waste fewer pairs past the
+  overlap: +22 % on the kernel (1,139,324 → 1,392,924).
+
+### Bugs
+
+- **A model file with a short tensor loaded.** `Model::load` compared two of
+  seven shapes with the header; with a short `input.std` the columns past its
+  end were never scaled and the scores were wrong without a word. All shapes
+  are compared, before the encoder is generated from them.
+- **One row stamped at the end of time hung `night`.** The epoch builder
+  walked a gap 30 s at a time. A gap is one step.
+- **The committed lock file did not fit the repo.** It had been written inside an
+  umbrella checkout, with six sibling crates that had no source:
+  `cargo test --locked` refused it in a plain clone, and any other build
+  rewrote it. It now names the published siblings.
+
+The first two have tests, and both were seen to fail without the fix (the
+second: to still be running after 60 s).
+
+### Gates
+
+Run on 2026-12-30, on the branch as committed:
+
+- 51 unit tests (3 ignored), `cargo clippy --workspace --all-targets -- -D
+  warnings`, both with `--locked`; `cargo fmt --all --check`.
+- `tools/golden.sh`: all ten outputs over the Cuenca captures identical to
+  the code before this section.
+- `cargo deny check`: bans, licences and sources pass. **Advisories fail**, with
+  the same twelve on the code before this section: none comes from here.
+- Not run: a build with the `live` feature.
+
+A trap met on the way: two copies of this workspace that share a target
+folder also share cargo's crate names, so the older tree can be handed the
+newer copy's test binary. The copy without the fixes needs its own folder.
+
+### Fixed 2026-12-30: a gap counts by the clock
+
+`night`'s minutes are epochs times 30 s, and an epoch without a frame is not
+in the list: a night with a gap reports less time in the room than the clock
+between its first and last epoch. Measured: 120 epochs asleep with an hour
+missing in the middle reported 60 minutes in the room where the clock says 120.
+The minutes and the scoring now go by the clock; `unrecorded_min` names the
+gap, and efficiency is over the recorded time. Nights without a gap read the
+same as before.

@@ -36,7 +36,10 @@
 //! whole captures held out, beside the on-chip detector.
 
 pub mod bench;
+mod breathing;
 pub mod capture;
+mod chip;
+mod detector;
 pub mod encoder;
 pub mod fall_bench;
 mod host;

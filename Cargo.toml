@@ -9,20 +9,22 @@ license = "MIT OR Apache-2.0"
 repository = "https://github.com/Remade-With-Rust/rusty_esp_sense"
 homepage = "https://www.mata.network/"
 authors = ["Remade With Rust"]
-rust-version = "1.85"
+rust-version = "1.88" # rusty_alloc 2.8 needs it
 
 [workspace.lints.rust]
 unsafe_code = "deny"
 missing_docs = "warn"
 
+[workspace.lints.clippy]
+# These loops were chosen by counted instructions; another form is a new count.
+chunks_exact_to_as_chunks = "allow"
+
 [workspace.dependencies]
-# Siblings in the Janus family are consumed BY GIT URL so this repo deploys on
-# its own; inside the umbrella, `.cargo/config.toml` patches them to the
-# checkouts.
-rusty_esp_signal-core = { version = "0.3", default-features = false }
+# Siblings in the Janus family come from crates.io, by version.
+rusty_esp_signal-core = { version = "0.3.2", default-features = false }
 # The live subscriber only (feature `live`): the W5 stream's decoder and the
 # iroh client that subscribes to it.
-rusty_esp_iroh-host = { version = "0.1", default-features = false }
+rusty_esp_iroh-host = { version = "0.1.2", default-features = false }
 tokio = { version = "1", default-features = false, features = ["rt"] }
 
 # The tensor spine (house rule: candle for every non-LLM model). CPU only:

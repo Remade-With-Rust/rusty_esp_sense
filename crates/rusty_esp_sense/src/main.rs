@@ -579,6 +579,7 @@ fn night(args: &mut Args) -> Result<(), String> {
             "summary": {
                 "epochs": sum.epochs,
                 "in_room_min": sum.in_room_min,
+                "unrecorded_min": sum.unrecorded_min,
                 "asleep_min": sum.asleep_min,
                 "onset_min": sum.onset_min,
                 "awake_after_onset_min": sum.awake_after_onset_min,
