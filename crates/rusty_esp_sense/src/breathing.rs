@@ -71,6 +71,7 @@ impl Breathing {
         if self.count != 0 && f.count != self.count {
             self.filled = 0;
             self.next = 0;
+            self.acc = [0; MAX_SUBCARRIERS];
             self.acc_n = 0;
             self.since_update = 0;
         }
