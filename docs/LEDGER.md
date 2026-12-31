@@ -310,10 +310,12 @@ A trap met on the way: two copies of this workspace that share a target
 folder also share cargo's crate names, so the older tree can be handed the
 newer copy's test binary. The copy without the fixes needs its own folder.
 
-### Seen, not changed
+### Fixed 2026-12-30: a gap counts by the clock
 
 `night`'s minutes are epochs times 30 s, and an epoch without a frame is not
 in the list: a night with a gap reports less time in the room than the clock
 between its first and last epoch. Measured: 120 epochs asleep with an hour
-missing in the middle report 60 minutes in the room where the clock says 120.
-A fix changes reported figures, so it is left for a decision.
+missing in the middle reported 60 minutes in the room where the clock says 120.
+The minutes and the scoring now go by the clock; `unrecorded_min` names the
+gap, and efficiency is over the recorded time. Nights without a gap read the
+same as before.
