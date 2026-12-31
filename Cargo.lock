@@ -21,6 +21,7 @@ dependencies = [
  "cfg-if",
  "cipher",
  "cpufeatures 0.2.17",
+ "zeroize",
 ]
 
 [[package]]
@@ -213,15 +214,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cdeb9d870516001442e364c5220d3574d2da8dc765554b4a617230d33fa58ef5"
 dependencies = [
  "objc2",
-]
-
-[[package]]
-name = "bs58"
-version = "0.5.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bf88ba1141d185c399bee5288d850d63b8369520c1eafc32a0430b5b6c287bf4"
-dependencies = [
- "tinyvec",
 ]
 
 [[package]]
@@ -703,7 +695,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c54e03a951783e8b327515db3f2a2fd0e3bed362a96b066f341ce66ed49b4ead"
 dependencies = [
  "data-encoding",
- "syn 2.0.119",
+ "syn 3.0.6",
 ]
 
 [[package]]
@@ -3454,15 +3446,15 @@ dependencies = [
 
 [[package]]
 name = "rusty_esp_core"
-version = "0.1.5"
+version = "0.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "eb12b849e7dff56f2b29f05dadfa3254ceaf7c79de6ee9a13a953fb21a0cf4b1"
+checksum = "bd715e236bb1cbfd7f24fce018d5c0a180b73a892a28a1c06223895a3c0d5a18"
 
 [[package]]
 name = "rusty_esp_dsp"
-version = "0.1.3"
+version = "0.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9f91657b7de450ebdcc4154c0f309d3468fd99211f185a44ce94dccc19a9b8d4"
+checksum = "998958264a7726c1cbceddccfbcb99cff1b709f1271df7a344411a2b948c7682"
 dependencies = [
  "libm",
  "rusty_esp_core",
@@ -3470,9 +3462,9 @@ dependencies = [
 
 [[package]]
 name = "rusty_esp_iroh-core"
-version = "0.1.1"
+version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1d728c7058b476a259617ab839c0e134951ccae837d0b52423713f4634af8713"
+checksum = "30955e57e474b968137f104f4e38e46d9132b71aa39edb809b15040250789a68"
 dependencies = [
  "postcard",
  "rusty_esp_core",
@@ -3484,9 +3476,9 @@ dependencies = [
 
 [[package]]
 name = "rusty_esp_iroh-host"
-version = "0.1.1"
+version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8f1ef9d99cac13ccbcecedae30cb66ede0a5b8b2aa7bf8f02be3b0ea679a87bb"
+checksum = "e17e84780689c8176600a520571a7a8229ceda09027251edc3144c38154d4f8b"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -3506,13 +3498,12 @@ dependencies = [
 
 [[package]]
 name = "rusty_esp_mid-core"
-version = "0.1.4"
+version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a7eb04e6b44dfbef1fe98463248d690751bbbe1d44df20913624925e8b6d803d"
+checksum = "94be03c246143f8881dd2238e474a53f8bb2af3828a0faa875b4fbb079741373"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
- "bs58",
  "ecdsa",
  "mid-signer",
  "mid-types",
@@ -3539,9 +3530,9 @@ dependencies = [
 
 [[package]]
 name = "rusty_esp_signal-core"
-version = "0.3.1"
+version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d56477a40493270d371ae16157f56c28a1d7c7920ccb80cb808d0ce395390ee4"
+checksum = "a1860c3c77ceee7f4498d9021f0e27243dc94dcf74b175c3847c5489c2dc9c3c"
 dependencies = [
  "chacha20poly1305",
  "hkdf",
